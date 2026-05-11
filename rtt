@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/scripts/zephyr-lab-env.sh"
+
+usage() {
+	cat <<'EOF'
+Usage: ./rtt [serial]
+
+Defaults:
+  lab         02_button
+  serial      auto-detect first SEGGER J-Link
+  device      nRF52832_xxAA
+  interface   SWD
+  speed       4000 kHz
+  channel     0
+  reset       yes
+
+Examples:
+  ./rtt
+  ./rtt 02_button
+  ./rtt 682546133
+  ./rtt 02_button 682546133
+  JLINK_SERIAL=682546133 ./rtt
+  RTT_CHANNEL=1 ./rtt
+  RTT_RESET=0 ./rtt
+EOF
+}
+
+detect_jlink_serial() {
+	local serial
+
+	if command -v nrfutil >/dev/null 2>&1; then
+		serial="$(nrfutil device list 2>/dev/null | awk '/^[0-9]+$/ {print; exit}')"
+		if [[ -n "$serial" ]]; then
+			printf '%s\n' "$serial"
+			return 0
+		fi
+	fi
+
+	serial="$(find /dev/serial/by-id -maxdepth 1 -type l -name 'usb-SEGGER_J-Link_*' 2>/dev/null \
+		| sed -n 's#.*usb-SEGGER_J-Link_\\([0-9]\\+\\).*#\\1#p' \
+		| head -n 1)"
+	if [[ -n "$serial" ]]; then
+		printf '%s\n' "$serial"
+		return 0
+	fi
+
+	return 1
+}
+
+app="${APP:-02_button}"
+
+if [[ $# -gt 0 ]]; then
+	case "$1" in
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*)
+			if [[ -d "$LABS_REPO_ROOT/$1" && -f "$LABS_REPO_ROOT/$1/CMakeLists.txt" ]]; then
+				app="$1"
+			else
+				JLINK_SERIAL="$1"
+			fi
+			shift
+			;;
+	esac
+fi
+
+if [[ $# -gt 0 ]]; then
+	JLINK_SERIAL="$1"
+	shift
+fi
+
+if [[ $# -gt 0 ]]; then
+	echo "error: unexpected arguments: $*" >&2
+	usage >&2
+	exit 2
+fi
+
+app="$(lab_resolve_app "$app")"
+build_dir="$(lab_build_dir "$app")"
+
+serial="${JLINK_SERIAL:-}"
+if [[ -z "$serial" ]]; then
+	if ! serial="$(detect_jlink_serial)"; then
+		echo "error: no SEGGER J-Link serial detected." >&2
+		echo "hint: run 'nrfutil device list' or pass './rtt <serial>'." >&2
+		exit 1
+	fi
+fi
+
+device="${JLINK_DEVICE:-nRF52832_xxAA}"
+interface="${JLINK_IF:-SWD}"
+speed="${JLINK_SPEED:-4000}"
+channel="${RTT_CHANNEL:-0}"
+rtt_address="${RTT_ADDRESS:-}"
+
+if [[ -z "$rtt_address" ]]; then
+	if [[ ! -f "$build_dir/zephyr/zephyr.elf" ]]; then
+		echo "==> No ELF found for $app; building first"
+		"$LABS_REPO_ROOT/build" "$app"
+	fi
+
+	rtt_address="$(nm "$build_dir/zephyr/zephyr.elf" 2>/dev/null \
+		| awk '$3 == "_SEGGER_RTT" {print "0x" $1; exit}')"
+fi
+
+if [[ -z "$rtt_address" ]]; then
+	echo "error: _SEGGER_RTT symbol not found. Is RTT enabled in $app/prj.conf?" >&2
+	exit 1
+fi
+
+echo "==> RTT terminal"
+echo "    lab:     $app"
+echo "    serial:  $serial"
+echo "    device:  $device"
+echo "    iface:   $interface @ ${speed} kHz"
+echo "    channel: $channel"
+echo "    address: $rtt_address"
+echo "    press Ctrl+C to stop"
+
+reset_args=()
+if [[ "${RTT_RESET:-1}" == "0" ]]; then
+	reset_args=(--no-reset)
+fi
+
+python "$LABS_REPO_ROOT/scripts/rtt_terminal.py" \
+	--serial "$serial" \
+	--device "$device" \
+	--interface "$interface" \
+	--speed "$speed" \
+	--channel "$channel" \
+	--address "$rtt_address" \
+	"${reset_args[@]}"

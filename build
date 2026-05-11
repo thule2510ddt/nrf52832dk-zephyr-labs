@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/scripts/zephyr-lab-env.sh"
+
+usage() {
+	cat <<'EOF'
+Usage: ./build [lab] [extra west build args...]
+
+Defaults:
+  lab        02_button
+  BOARD      nrf52dk/nrf52832
+  BUILD_ROOT /tmp/nrf52-labs
+
+Examples:
+  ./build
+  ./build 01_blinky
+  BOARD=nrf52dk/nrf52832 ./build 02_button
+  ./build 02_button -- -DCONFIG_LOG_DEFAULT_LEVEL=4
+EOF
+}
+
+app="${APP:-02_button}"
+if [[ $# -gt 0 ]]; then
+	case "$1" in
+		-h|--help)
+			usage
+			exit 0
+			;;
+		--)
+			shift
+			;;
+		-*)
+			;;
+		*)
+			app="$1"
+			shift
+			;;
+	esac
+fi
+
+lab_require_west
+app="$(lab_resolve_app "$app")"
+build_dir="$(lab_build_dir "$app")"
+pristine="${PRISTINE:-always}"
+
+mkdir -p "$BUILD_ROOT"
+
+echo "==> Building $app"
+echo "    board:      $BOARD"
+echo "    zephyr:     $ZEPHYR_BASE"
+echo "    build dir:  $build_dir"
+
+west build \
+	-b "$BOARD" \
+	"$LABS_REPO_ROOT/$app" \
+	-d "$build_dir" \
+	-p "$pristine" \
+	"$@"

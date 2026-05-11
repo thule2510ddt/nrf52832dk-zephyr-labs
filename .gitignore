@@ -1,0 +1,26 @@
+# Zephyr/CMake build outputs
+build/
+out/
+**/build/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+zephyr/
+
+# Firmware artifacts
+*.bin
+*.elf
+*.hex
+*.lst
+*.map
+*.uf2
+
+# Python/runtime cache
+__pycache__/
+*.py[cod]
+
+# Editor/OS noise
+.DS_Store
+*.swp
+*.swo

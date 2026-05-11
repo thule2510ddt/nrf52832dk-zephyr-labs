@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/scripts/zephyr-lab-env.sh"
+
+usage() {
+	cat <<'EOF'
+Usage: ./flash [lab] [extra west flash args...]
+
+Defaults:
+  lab        02_button
+  BOARD      nrf52dk/nrf52832
+  BUILD_ROOT /tmp/nrf52-labs
+
+Examples:
+  ./flash
+  ./flash 01_blinky
+  FLASH_RUNNER=openocd ./flash 02_button
+  FLASH_FALLBACK_MSD=0 ./flash 02_button
+  ./flash 02_button -- --dev-id 000682546133
+EOF
+}
+
+find_jlink_mount() {
+	local mount
+
+	if [[ -n "${JLINK_MOUNT:-}" && -d "$JLINK_MOUNT" ]]; then
+		printf '%s\n' "$JLINK_MOUNT"
+		return 0
+	fi
+
+	while IFS= read -r mount; do
+		if [[ -d "$mount" ]]; then
+			printf '%s\n' "$mount"
+			return 0
+		fi
+	done < <(lsblk -nrpo LABEL,MOUNTPOINT 2>/dev/null | awk '$1 == "JLINK" && $2 != "" {print $2}')
+
+	for mount in /run/media/"$USER"/JLINK /media/"$USER"/JLINK /mnt/JLINK; do
+		if [[ -d "$mount" ]]; then
+			printf '%s\n' "$mount"
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+flash_with_msd() {
+	local hex="$1"
+	local mount="$2"
+
+	echo "==> west flash failed; using J-Link MSD fallback"
+	echo "    mount: $mount"
+	cp "$hex" "$mount/zephyr.hex"
+	sync
+	echo "==> Copied $(basename "$hex") to $mount/zephyr.hex"
+}
+
+app="${APP:-02_button}"
+if [[ $# -gt 0 ]]; then
+	case "$1" in
+		-h|--help)
+			usage
+			exit 0
+			;;
+		--)
+			shift
+			;;
+		-*)
+			;;
+		*)
+			app="$1"
+			shift
+			;;
+	esac
+fi
+
+lab_require_west
+app="$(lab_resolve_app "$app")"
+build_dir="$(lab_build_dir "$app")"
+
+if [[ ! -f "$build_dir/zephyr/zephyr.hex" ]]; then
+	echo "==> No build output found for $app; building first"
+	"$LABS_REPO_ROOT/build" "$app"
+fi
+
+runner_args=()
+if [[ -n "${FLASH_RUNNER:-}" ]]; then
+	runner_args=(-r "$FLASH_RUNNER")
+fi
+
+echo "==> Flashing $app"
+echo "    build dir: $build_dir"
+
+set +e
+west flash \
+	-d "$build_dir" \
+	"${runner_args[@]}" \
+	"$@"
+status=$?
+set -e
+
+if [[ "$status" -ne 0 ]]; then
+	if [[ "${FLASH_FALLBACK_MSD:-1}" != "0" ]]; then
+		if mount="$(find_jlink_mount)"; then
+			flash_with_msd "$build_dir/zephyr/zephyr.hex" "$mount"
+			exit 0
+		fi
+	fi
+
+	cat >&2 <<'EOF'
+
+west flash failed.
+
+For nRF52-DK on Linux, check these host prerequisites:
+  - nrfutil is installed and has the device command: nrfutil install device
+  - SEGGER J-Link software is installed
+  - udev rules allow this user to access the J-Link USB device
+  - for UART monitor, this user is in the dialout group
+
+The build output is still available under /tmp/nrf52-labs/<lab>/zephyr/.
+EOF
+	exit "$status"
+fi
